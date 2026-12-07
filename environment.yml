@@ -1,4 +1,4 @@
-name: bad-pfl
+name: CAPP
 channels:
   - pytorch
   - nvidia
