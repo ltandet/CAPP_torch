@@ -1,6 +1,10 @@
-# Fill pinned versions before Zenodo deposit
-torch
-torchvision
-numpy
-pandas
-pyyaml
+--extra-index-url https://download.pytorch.org/whl/cu118
+torch==2.7.1+cu118
+torchvision==0.22.1+cu118
+numpy==2.3.5
+pandas==2.3.2
+matplotlib==3.10.6
+PyYAML==6.0.2
+tqdm==4.67.1
+pillow==11.3.0
+opencv-python
