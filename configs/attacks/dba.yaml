@@ -1,0 +1,39 @@
+# DBA, CIFAR-10, §5.1 and Table dba_results.
+# Repair budget replaces the CIFAR-10 default row: R=80, E=3. Other repair fields are that default table.
+name: dba
+dataset: cifar10
+cli:
+  defense_mode: snpd_fed_evolution
+  asr_eval_attack: dba
+  ba_target_label: 0
+  num_clients: 100
+  dirichlet_alpha: 0.1
+  random_seed: 2024
+  num_trusted_clients: 10
+  clean_client_select: ilp_greedy_k
+  min_class_frac: 0.05
+  fed_rounds: 80
+  fed_local_epochs: 3
+  fed_plug_lr: 0.025
+  plug_optimizer: sgd
+  batch_size: 128
+  fed_agg: fedavg
+  loss_w_acc: 1.0
+  loss_w_ra: 0.5
+  loss_w_bce: 0.5
+  loss_w_asr: 1.0
+  tpgd_eps: 0.03137254901960784
+  tpgd_steps: 10
+record:
+  patches: [[0, 2, 0, 2], [0, 2, 28, 30], [28, 30, 0, 2], [28, 30, 28, 30]]
+  patch_value: 1.0
+  poison_ratio: 0.2
+  assignment: malicious clients sorted by id, component = index mod 4
+  eval_trigger: all four patches
+  asr_denominator: null            # MISMATCH. Manuscript does not say target-class test images are dropped. evaluate_dba_asr drops them.
+  tpgd_step: 0.00784313725490196   # MISMATCH. Same image rule as CIFAR-10: manuscript 2/255, trainer 0.2 * eps.
+  protocol: repaired row is not labeled ω^80
+  seeds: [2024, 2025, 2026]
+  checkpoint: def/attacks_413/models/poison/cifar10_dba_fedavg_a01_m10_pr20_s2024_paper.pth
+  pre_repair: {clean_acc: 73.15, asr: 97.22}
+  repaired_reported: {clean_acc: "73.25±0.18", asr: "3.15±0.53", der: "0.9702±0.0028"}

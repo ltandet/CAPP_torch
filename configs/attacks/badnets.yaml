@@ -1,0 +1,28 @@
+# BadNets diagnostic comparison, Table np_comparison. CIFAR-10, α=0.1.
+# Federated CAPP budget in that table: N=100, Ks=10, R=72, E=1. Not labeled ω^72.
+name: badnets
+dataset: cifar10
+cli:
+  defense_mode: snpd_fed_evolution
+  num_clients: 100
+  dirichlet_alpha: 0.1
+  random_seed: 2024
+  num_trusted_clients: 10
+  clean_client_select: ilp_greedy_k
+  fed_rounds: 72
+  fed_local_epochs: 1
+  ba_target_label: 0
+record:
+  trigger_geometry: null           # NOT STATED. The manuscript names BadNets and does not give patch size or position.
+  poison_ratio: null               # NOT STATED
+  malicious_clients: null          # NOT STATED for this table. The general setup says 10 compromised clients.
+  learning_rate: null              # NOT STATED for this table
+  batch_size: null                 # NOT STATED for this table
+  loss_weights: null               # NOT STATED for this table
+  tpgd: null                       # NOT STATED for this table
+  asr_eval_attack: null            # NOT STATED as a flag. This trainer's BadNets branch is not implemented.
+  protocol: not ω^72
+  seeds: [2024, 2025, 2026]        # three independent runs; the statistical protocol names these seeds
+  checkpoint: def/attacks_413/models/badnets_fedavg_a01_m10_pr20_s2024_paper.pth
+  pre_repair: {clean_acc: 74.57, asr: 97.02}
+  capp_reported: {clean_acc: "73.91±0.29", asr: "8.18±0.15", der: "0.9409±0.0021"}

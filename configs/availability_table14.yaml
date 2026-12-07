@@ -1,0 +1,31 @@
+# Table dynamic_selection. CIFAR-10, FBA, α=0.1.
+# At every round the same 50 of 100 clients are online. Neither policy uses test ACC or ASR.
+# These rows are not ω^R.
+name: availability_table14
+dataset: cifar10
+attack: fba
+protocol: previously reported runs; not the final-round model
+cli:
+  defense_mode: snpd_fed_evolution
+  num_clients: 100
+  dirichlet_alpha: 0.1
+  num_trusted_clients: 10
+  fed_local_epochs: 4
+  batch_size: 128
+  fed_plug_lr: 0.025
+  plug_optimizer: sgd
+  fed_agg: fedavg
+  ba_target_label: 0
+record:
+  online_clients_per_round: 50     # the same 50 every round. NOT STATED as a trainer flag.
+  fed_rounds: null                 # NOT STATED. The caption says a round-60 record was not available.
+  random_seed_list: null           # NOT STATED. Means are over the previously reported runs; the seed list is not given.
+  policies:
+    retained_fixed_set: chosen once and kept, including when a member is offline
+    fixed_priority: rank all 100 once by coverage; each round take the 10 highest among the 50 online
+    dynamic_coverage: rerun the coverage equation every round on those same 50; select 10
+  reselect_every: null             # MISMATCH. --reselect_every drops the previous window. The manuscript does not.
+  reported:
+    retained_fixed_set: {clean_acc: "78.03±0.24", asr: "7.81±1.50", der: "0.9132±0.0066"}
+    fixed_priority: {clean_acc: "75.32±0.82", asr: "7.55±2.78", der: "0.9010±0.0165"}
+    dynamic_coverage: {clean_acc: "73.49±4.51", asr: "8.35±4.16", der: "0.8878±0.0148"}

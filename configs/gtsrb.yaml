@@ -1,0 +1,36 @@
+# GTSRB FBA repair. §5.1 and Table gtsrb_results.
+# The figure caption says the plotted axis is a plug-training epoch, not a federated round,
+# and the table is not ω^R. R and E are therefore not taken from the CIFAR table.
+name: gtsrb
+dataset: gtsrb
+attack: fba
+classes: 43
+backbone: ResNet18
+protocol: tabulated checkpoint is not labeled ω^R
+sweep:
+  dirichlet_alpha: [0.1, 0.3, 0.5, 0.7, 1.0]
+  random_seed: [2024, 2025, 2026]   # statistical protocol, unless otherwise stated
+cli:
+  defense_mode: snpd_fed_evolution
+  num_clients: 100
+  dirichlet_alpha: 0.1
+  random_seed: 2024
+  fed_plug_lr: 0.025
+  plug_optimizer: sgd
+  tpgd_eps: 0.03137254901960784   # 8/255, image-classification tasks
+  tpgd_steps: 10
+  snpd_adv_target_mode: npd
+  fed_agg: fedavg
+  ba_target_label: 0
+record:
+  fed_rounds: null                 # NOT STATED
+  fed_local_epochs: null           # NOT STATED
+  batch_size: null                 # NOT STATED. 128 is the CIFAR-10 table.
+  num_trusted_clients: null        # NOT STATED. Ks=10 is the CIFAR-10 table.
+  min_class_frac: null             # NOT STATED
+  loss_weights: null               # NOT STATED. (1, 0.5, 0.5, 1) is stated for CIFAR-10 and again for CICIoT2023.
+  tpgd_step: 0.00784313725490196   # MISMATCH. Manuscript α_p = 2/255. Trainer uses 0.2 * tpgd_eps. Same image rule as CIFAR-10.
+  num_classes: 43                  # MISMATCH. This trainer fixes NUM_CLASSES = 10 and loads CIFAR-10.
+  pre_repair_clean_acc: "96.40"
+  pre_repair_asr: 93.78
+  plug_in: bias-free 1x1 conv after layer4, 512 to 512, no BatchNorm, 262144 of 11453035 parameters (2.29%)

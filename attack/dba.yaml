@@ -1,0 +1,26 @@
+name: dba
+role: second evaluated threat model
+dataset: cifar10
+citation: Xie et al., DBA
+target_label: 0
+poison_ratio_train: 0.2
+clients: 100
+malicious_clients: 10
+dirichlet_alpha: 0.1
+# Four 2x2 blocks, value 1, on 32x32 inputs in [0, 1].
+# Zero-based slices. Malicious clients, sorted by id, take index modulo 4.
+patches:
+  - [0, 2, 0, 2]
+  - [0, 2, 28, 30]
+  - [28, 30, 0, 2]
+  - [28, 30, 28, 30]
+eval:
+  trigger: all four patches
+  function: evaluate_dba_asr
+  where: checkpoints/verify_model.py and def/dba.py
+  asr_denominator: test images whose label is not the target class
+checkpoint: def/attacks_413/models/poison/cifar10_dba_fedavg_a01_m10_pr20_s2024_paper.pth
+reference_clean_acc: 73.15
+reference_asr: 97.22
+repair_budget_in_manuscript: {rounds: 80, local_epochs: 3}
+not_this_checkpoint: def/model/dba_fedavg_a01_m10_pr20_s2024_r300_paper.pth
