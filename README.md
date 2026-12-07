@@ -1,0 +1,314 @@
+# CAPP: Coverage-Aware Plug-in Purification for Post-Deployment Federated Model Repair
+
+Official implementation and supplementary resources for:
+
+**CAPP: Coverage-Aware Plug-in Purification for Post-Deployment Federated Model Repair**
+
+Authors: Tong Li, Guosheng Zhao, Jian Wang, and Jiaxi Bai
+
+Corresponding author: Guosheng Zhao (zgswj@163.com)
+
+Affiliations:
+- College of Computer Science and Information Engineering, Harbin Normal University, Harbin, China.
+- School of Computer Science and Technology, Harbin University of Science and Technology, Harbin, China.
+
+---
+
+## 1. Overview
+
+Federated learning enables collaborative model training without sharing raw client data. However, backdoor attacks can compromise the global model during training, leaving malicious behaviors in the deployed model.
+
+We propose **Coverage-Aware Plug-in Purification (CAPP)**, a lightweight post-deployment federated repair framework designed to mitigate backdoor behaviors while preserving benign-task performance.
+
+CAPP introduces three main components:
+
+- **Lightweight plug-in repair:** A trainable plug-in is inserted into the frozen deployed model, avoiding full-model fine-tuning.
+- **Coverage-aware client selection:** Repair clients are selected according to complementary class-wise data coverage.
+- **Proxy-guided purification:** Selected clients optimize the plug-in using a multi-component purification objective without requiring the original trigger or attack-target class.
+
+Only plug-in parameters are communicated and aggregated during federated repair, reducing communication overhead.
+
+The framework is evaluated on three datasets:
+
+- CIFAR-10
+- GTSRB
+- CICIoT2023
+
+The reported plug-in parameter ratios range from 2.29% to 6.36% of the corresponding complete deployed models.
+
+## 2. Method Overview
+
+CAPP performs post-deployment repair while keeping the original feature extractor and classifier frozen.
+
+For an input \(x\), the frozen backbone extracts a high-level representation:
+
+\[
+z=f_{\theta}(x).
+\]
+
+A lightweight trainable plug-in transforms the representation:
+
+\[
+z'=P_{\omega}(z).
+\]
+
+The repaired prediction is:
+
+\[
+F_{\omega}(x)=h_{\phi}(P_{\omega}(f_{\theta}(x))).
+\]
+
+Only the plug-in parameters \(\omega\) are optimized and communicated during federated repair.
+
+For the image-classification implementation, the plug-in is a dimension-preserving, bias-free \(1\times1\) convolution with 262,144 trainable parameters. It is initialized as an identity transformation and does not introduce additional BatchNorm layers.
+
+The server aggregates the selected clients' plug-in parameters using sample-size-weighted FedAvg.
+
+## 3. Repository Structure
+
+```text
+CAPP_torch/
+│
+├── README.md
+├── requirements.txt
+├── environment.yml
+├── FILE_CHECKLIST.csv
+├── main_five_sources.md
+│
+├── attack/
+│   ├── README.md
+│   ├── fba.yaml
+│   ├── dba.yaml
+│   └── badnets.yaml
+│
+├── checkpoints/
+│   ├── verify_model.py
+│   ├── poisoned_resnet18.pth
+│   ├── cifar10_dba_fedavg.pth
+│   ├── final_main_v2_fedavg_a0.1_s2024.pth
+│   ├── final_main_v2_fedavg_a0.1_s2025.pth
+│   └── final_main_v2_fedavg_a0.1_s2026.pth
+│
+├── configs/
+│   ├── README.md
+│   ├── cifar10_main.yaml
+│   ├── gtsrb.yaml
+│   ├── ciciot2023.yaml
+│   ├── availability_table14.yaml
+│   └── attacks/
+│       ├── fba.yaml
+│       ├── dba.yaml
+│       └── badnets.yaml
+│
+├── data/
+│   ├── README.md
+│   ├── cifar10_partition.py
+│   ├── download_gtsrb.py
+│   ├── gtsrb_prepare.py
+│   └── ciciot_prepare.py
+│
+└── def/
+    ├── README.md
+    ├── main_cifar.yaml
+    ├── load_config.py
+    ├── train_snpd_plug_and_eval.py
+    ├── s_npd.py
+    ├── def_client.py
+    ├── plug_optimizer.py
+    ├── trigger.py
+    ├── dba.py
+    ├── resnet_cifar.py
+    └── resnet_stem.py
+```
+
+## 4. Environment Setup
+
+The project provides Conda and pip dependency specifications.
+
+### Install dependencies
+
+Using pip:
+
+```bash
+pip install -r requirements.txt
+```
+
+Or using Conda:
+
+```bash
+conda env create -f environment.yml
+conda activate capp
+```
+
+The provided dependency specifications include PyTorch, torchvision, NumPy, pandas, Matplotlib, PyYAML, tqdm, Pillow, and OpenCV.
+
+The configuration files specify the PyTorch CUDA 11.8 package index. Please ensure that the installed CUDA-compatible PyTorch environment matches your hardware and driver configuration.
+
+## 5. Dataset Preparation
+
+The experiments use CIFAR-10, GTSRB, and CICIoT2023.
+
+### CIFAR-10
+
+The training script can download CIFAR-10 automatically. The default data directory is `./data`.
+
+Images are transformed using `ToTensor()` and therefore lie in the range \([0,1]\).
+
+Example partition preparation:
+
+```bash
+python data/cifar10_partition.py \
+    --data_root data_files/cifar10 \
+    --num_clients 100 \
+    --dirichlet_alpha 0.1 \
+    --seed 2024 \
+    --download
+```
+
+The released CIFAR-10 trainer generates its own Dirichlet partition. It does not automatically load a partition file generated by this preparation script.
+
+### GTSRB
+
+Download and prepare the GTSRB dataset:
+
+```bash
+python data/download_gtsrb.py
+
+python data/gtsrb_prepare.py \
+    --data_root <extracted-gtsrb> \
+    --num_clients 100 \
+    --dirichlet_alpha 0.1 \
+    --seed 2024
+```
+
+The download script provides the dataset download procedure but does not automatically extract the downloaded archive.
+
+### CICIoT2023
+
+The dataset can be obtained from the Canadian Institute for Cybersecurity:
+
+https://www.unb.ca/cic/datasets/iotdataset-2023.html
+
+Prepare the data using:
+
+```bash
+python data/ciciot_prepare.py \
+    --csv_dir <CICIoT-csv-dir> \
+    --num_clients 100 \
+    --dirichlet_alpha 0.1 \
+    --seed 2024
+```
+
+The original dataset files are not included in this repository. Users should obtain them from their official source and follow the corresponding data preparation instructions.
+
+Additional options are documented in `data/README.md`.
+
+## 6. Reproducing the CIFAR-10 Main Experiment
+
+The released training implementation currently supports the CIFAR-10 ResNet18 CAPP training pipeline.
+
+The main configuration is:
+
+`configs/cifar10_main.yaml`
+
+Its principal settings include:
+
+| Parameter | Value |
+|---|---:|
+| Communication rounds | 60 |
+| Local epochs | 4 |
+| Batch size | 128 |
+| Learning rate | 0.025 |
+| Selected-client upper bound | 10 |
+| Coverage threshold | 0.05 |
+| Random seeds | 2024, 2025, 2026 |
+| Dirichlet concentration | 0.1, 0.3, 0.5 |
+
+### Run an experiment
+
+Execute the following command from the repository root:
+
+```bash
+python def/train_snpd_plug_and_eval.py \
+    --config configs/cifar10_main.yaml \
+    --poisoned_ckpt checkpoints/poisoned_resnet18.pth \
+    --num_workers 0 \
+    --device 0 \
+    --run_tag main_r60_a0.1_s2024 \
+    --fed_metrics_csv logs/main_r60_a0.1_s2024.csv \
+    --save_combined checkpoints/main_r60_a0.1_s2024.pth
+```
+
+The example corresponds to \(\alpha=0.1\) and seed 2024.
+
+To run other configurations, override `--dirichlet_alpha` and `--random_seed`:
+
+- Dirichlet concentration: 0.1, 0.3, and 0.5.
+- Random seeds: 2024, 2025, and 2026.
+
+The command-line arguments override the corresponding configuration-file settings.
+
+**Evaluation protocol:** The prescribed 60 communication rounds are used. The final plug-in parameters are evaluated after the predefined training budget. The test set is reserved for final performance evaluation, not hyperparameter or checkpoint selection.
+
+## 7. Checkpoint Evaluation
+
+The repository provides:
+
+`checkpoints/verify_model.py`
+
+This script evaluates released CIFAR-10 checkpoints.
+
+### Evaluate the contaminated model
+
+```bash
+python checkpoints/verify_model.py \
+    --ckpt checkpoints/poisoned_resnet18.pth \
+    --attack fba \
+    --device 0 \
+    --batch_size 128
+```
+
+### Evaluate a repaired checkpoint
+
+```bash
+python checkpoints/verify_model.py \
+    --ckpt checkpoints/final_main_v2_fedavg_a0.1_s2025.pth \
+    --attack fba \
+    --device 0
+```
+
+### Evaluate the DBA checkpoint
+
+```bash
+python checkpoints/verify_model.py \
+    --ckpt checkpoints/cifar10_dba_fedavg.pth \
+    --attack dba \
+    --device 0
+```
+
+The evaluator supports FBA and DBA scoring configurations.
+
+- FBA uses a left-top \(3\times3\) trigger pattern.
+- DBA uses four \(2\times2\) corner patches.
+
+BadNets evaluation is not implemented in this standalone evaluation script.
+
+**Metric note:** The evaluator calculates DER using the fixed FBA reference metrics (Clean ACC = 79.11 and ASR = 91.53), including when the DBA evaluation option is selected. Interpret the reported DER accordingly.
+
+## 8. Released Checkpoints
+
+The repository includes five model checkpoints:
+
+| Checkpoint | Description |
+|---|---|
+| `poisoned_resnet18.pth` | Contaminated CIFAR-10 FBA ResNet18 model |
+| `cifar10_dba_fedavg.pth` | CIFAR-10 DBA FedAvg checkpoint |
+| `final_main_v2_fedavg_a0.1_s2024.pth` | Historical repaired checkpoint, seed 2024 |
+| `final_main_v2_fedavg_a0.1_s2025.pth` | Historical repaired checkpoint, seed 2025 |
+| `final_main_v2_fedavg_a0.1_s2026.pth` | Historical repaired checkpoint, seed 2026 |
+
+
+
+## 9. License
+
+A license has not yet been specified for this repository. Please contact the authors regarding reuse and redistribution permissions.
