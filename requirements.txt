@@ -1,0 +1,6 @@
+# Fill pinned versions before Zenodo deposit
+torch
+torchvision
+numpy
+pandas
+pyyaml
