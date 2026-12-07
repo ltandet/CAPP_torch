@@ -1,1 +1,2 @@
+Remove redundant attack README
 
