@@ -6,8 +6,7 @@ Baseline for CIFAR-10 FBA is Clean ACC 79.11, ASR 91.53. Eq. 29 uses fractions: 
 - Eq. 29 applied to the printed mean Clean ACC and mean ASR
 
 ## Table 4, CIFAR-10 FBA, page 12
-
-Source directory: `d:\github\...\train\`. The file name is `{alpha}-{seed}.csv`. The same rows also exist as `def\logs\fed_main_v2_r60_a{alpha}_s{seed}.csv` for α = 0.1. `def\logs\fed_main_v2_r60_a0.5_s2024.csv` 
+ 
 
 Printed DER versus recomputation from the printed means (both aggregations agree):
 
@@ -65,7 +64,6 @@ Table 5’s CAPP cell (page 13), 78.71±0.32 / 9.17±0.37 / 0.9098±0.0013, is t
 
 ## Table 7, GTSRB, page 14
 
-Source: `d:\github\...\def\logs\gtsrb_fix_split_a{alpha}_s{seed}.log` (UTF-16). Each log is `snpd_joint` for 60 plug epochs on a trusted-client union.
 
 | α   | seeds 2024 / 2025 / 2026 ACC, ASR, DER                                                         | mean of per-seed DER ± std | DER of the means | printed DER ± std |
 | --- | ---------------------------------------------------------------------------------------------- | -------------------------- | ---------------- | ----------------- |
@@ -78,8 +76,7 @@ Source: `d:\github\...\def\logs\gtsrb_fix_split_a{alpha}_s{seed}.log` (UTF-16). 
 Bold DER means differ from the PDF at four decimals. Bold standard deviations all differ. These five rows are the closest thing to “five small DER discrepancies,” and they are standard deviations plus three means, not five failed recomputations from the printed ACC/ASR.
 
 ## Table 8, CICIoT2023, page 14
-
-Only source found: `d:\github\Bad-PFL-main\Bad-PFL-main\def\logs\iot_fix_matrix_results.csv`. There is no per-round log beside it, and the file has no local-epoch column. `best_epoch` is not 60 for most seeds. The file contains more than one row per seed; only one trio per α reproduces the PDF. Baseline in the PDF: 76.32 / 99.99. No clamp fires, so mean-of-DER equals DER-of-means. Those DER values match the PDF. The duplicate rows must not be averaged in.
+There is no per-round log beside it, and the file has no local-epoch column. The file contains more than one row per seed; only one trio per α reproduces the PDF. Baseline in the PDF: 76.32 / 99.99. No clamp fires, so mean-of-DER equals DER-of-means. Those DER values match the PDF. The duplicate rows must not be averaged in.
 
 | α   | seeds 2024 / 2025 / 2026: ACC, ASR, best_epoch                            | printed match                                                  |
 | --- | ------------------------------------------------------------------------- | -------------------------------------------------------------- |
