@@ -71,9 +71,13 @@ CAPP_torch/
 │   └── badnets.yaml              BadNets record
 │
 ├── checkpoints/
-│   └── verify_model.py           evaluate a checkpoint under FBA / DBA / BadNets
-│                                 (the .pth weights themselves are hosted on GitHub,
-│                                  Section 8)
+│   ├── cifar10_dba_fedavg.pth
+│   ├── final_main_v2_fedavg_a0.1_s2024.pth
+│   ├── final_main_v2_fedavg_a0.1_s2025.pth
+│   ├── final_main_v2_fedavg_a0.1_s2026.pth
+│   ├── poisoned_resnet18.pth
+│   └── verify_model.py          # Evaluates checkpoints under FBA, DBA, and BadNets
+│
 │
 ├── configs/                      one experiment configuration per dataset
 │   ├── cifar10_main.yaml
