@@ -32,15 +32,15 @@ CAPP performs post-deployment repair while keeping the original feature extracto
 
 For an input (x), the frozen backbone extracts a high-level representation:
 
-$[z=f\_{\theta}(x).  ]$
+$z=f\_{\theta}(x).$
 
 A lightweight trainable plug-in transforms the representation:
 
-[z'=P\_{\omega}(z).  ]
+$z'=P\_{\omega}(z).$
 
 The repaired prediction is:
 
-[F\_{\omega}(x)=h\_{\phi}(P\_{\omega}(f\_{\theta}(x))). ]
+$F\_{\omega}(x)=h\_{\phi}(P\_{\omega}(f\_{\theta}(x))).$
 
 Only the plug-in parameters (\omega) are optimized and communicated during federated repair.
 
