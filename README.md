@@ -32,7 +32,7 @@ CAPP performs post-deployment repair while keeping the original feature extracto
 
 For an input (x), the frozen backbone extracts a high-level representation:
 
-[z=f\_{\theta}(x).  ]
+$[z=f\_{\theta}(x).  ]$
 
 A lightweight trainable plug-in transforms the representation:
 
