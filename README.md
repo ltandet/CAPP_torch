@@ -34,26 +34,20 @@ The reported plug-in parameter ratios range from 2.29% to 6.36% of the correspon
 
 CAPP performs post-deployment repair while keeping the original feature extractor and classifier frozen.
 
-For an input \(x\), the frozen backbone extracts a high-level representation:
+For an input $\(x\)$, the frozen backbone extracts a high-level representation:
 
-$
-z=f_{\theta}(x).
-$
+$z=f_{\theta}(x).$
 A lightweight trainable plug-in transforms the representation:
 
-$
-z'=P_{\omega}(z).
-$
+$z'=P_{\omega}(z).$
 
 The repaired prediction is:
 
-$
-F_{\omega}(x)=h_{\phi}(P_{\omega}(f_{\theta}(x))).
-$
+$F_{\omega}(x)=h_{\phi}(P_{\omega}(f_{\theta}(x))).$
 
 Only the plug-in parameters \(\omega\) are optimized and communicated during federated repair.
 
-For the image-classification implementation, the plug-in is a dimension-preserving, bias-free \(1\times1\) convolution with 262,144 trainable parameters. It is initialized as an identity transformation and does not introduce additional BatchNorm layers.
+For the image-classification implementation, the plug-in is a dimension-preserving, bias-free $\(1\times1\)$ convolution with 262,144 trainable parameters. It is initialized as an identity transformation and does not introduce additional BatchNorm layers.
 
 The server aggregates the selected clients' plug-in parameters using sample-size-weighted FedAvg.
 
