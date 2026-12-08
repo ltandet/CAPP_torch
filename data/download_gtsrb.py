@@ -1,11 +1,3 @@
-"""Download the official GTSRB training and test archives.
-
-Does not extract into the package by itself. After extraction, gtsrb_prepare.py
-expects:
-  <data_root>/GTSRB/Training/<class>/GT-*.csv and images
-  <data_root>/GT-final_test.csv
-  <data_root>/GTSRB/Final_Test/Images/
-"""
 from __future__ import annotations
 
 import argparse

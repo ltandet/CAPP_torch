@@ -1,20 +1,3 @@
-"""
-IoT 流量 CSV（如 data/CICIoT2023 下 part-*.csv）联邦数据准备，流程对齐 gtsrb_data_prep 思路：
-
-  1) 读取多个 CSV，指定标签列；
-  2) 去掉无效列 / 疑似 ID、时间戳列（可额外 --drop_columns）；
-  3) 剩余非数值列做类别编码（factorize），标签列单独编码为 0..C-1；
-  4) 删除含 NaN/Inf 的行；
-  5) 分层划分 train / test；
-  6) 仅用训练集拟合数值标准化（均值方差），应用到 train/test；
-  7) 得到 train_features, train_labels，并对 train_labels 做 dirichlet_split（与 def_client 一致）。
-
-依赖：pandas（建议 pip install pandas）
-
-用法（项目根目录）:
-  python def/iot_data_prep.py --csv_dir data/CICIoT2023 --label_column label --num_clients 50 --dirichlet_alpha 0.5
-  python def/iot_data_prep.py --csv_glob "data/CICIoT2023/part-*.csv" --max_rows_per_file 5000 --test_ratio 0.2
-"""
 from __future__ import annotations
 
 import argparse
@@ -33,10 +16,9 @@ _root_dir = _pkg_dir
 if _def_dir not in sys.path:
     sys.path.insert(0, _def_dir)
 
-from def_client import (  # noqa: E402
+from def_client import (
     dirichlet_split,
     greedy_select_k_clients_for_class_coverage,
-    select_min_clients_for_class_coverage,
 )
 
 try:
@@ -102,18 +84,71 @@ def _parse_extra_drop(s: str) -> List[str]:
     return [x.strip() for x in s.split(",") if x.strip()]
 
 
-def _factorize_series(s: pd.Series) -> Tuple[np.ndarray, Dict[str, int]]:
-    """返回 int64 编码数组与 原始值->id 映射（仅用于非数值特征列）。"""
-    codes, uniques = pd.factorize(s.astype(str), sort=True)
-    mapping = {str(uniques[i]): int(i) for i in range(len(uniques))}
-    return codes.astype(np.int64), mapping
+def fit_label_map(values: Sequence) -> Tuple[Dict[str, int], List[str]]:
+    classes = sorted({str(v) for v in np.asarray(list(values), dtype=object)})
+    return {c: i for i, c in enumerate(classes)}, classes
+
+
+def fit_feature_encoders(feature_frame: pd.DataFrame) -> Dict[str, Dict[str, int]]:
+    encoders: Dict[str, Dict[str, int]] = {}
+    for col in feature_frame.columns:
+        s = feature_frame[col]
+        if pd.api.types.is_numeric_dtype(s):
+            continue
+        values = sorted({str(v) for v in s})
+        encoders[str(col)] = {v: i for i, v in enumerate(values)}
+    return encoders
+
+
+def fit_preprocessors(train_frame: pd.DataFrame, label_column: str) -> Dict[str, object]:
+    if label_column not in train_frame.columns:
+        raise KeyError(f"标签列不存在: {label_column!r}")
+    label_map, classes = fit_label_map(train_frame[label_column])
+    feature_names = [c for c in train_frame.columns if c != label_column]
+    encoders = fit_feature_encoders(train_frame[feature_names])
+    return {
+        "label_map": label_map,
+        "label_classes": classes,
+        "feature_names": list(feature_names),
+        "feature_encoders": encoders,
+    }
+
+
+def transform_features(
+    frame: pd.DataFrame,
+    label_column: str,
+    pre: Dict[str, object],
+) -> Tuple[np.ndarray, np.ndarray, np.ndarray, int]:
+    if label_column not in frame.columns:
+        raise KeyError(f"标签列不存在: {label_column!r}")
+    missing = [c for c in pre["feature_names"] if c not in frame.columns]
+    if missing:
+        raise KeyError(f"特征列缺失: {missing[:5]} ...")
+
+    y = frame[label_column].astype(str).map(pre["label_map"]).to_numpy(dtype=np.float64)
+
+    columns: List[np.ndarray] = []
+    for name in pre["feature_names"]:
+        s = frame[name]
+        encoder = pre["feature_encoders"].get(name)
+        if encoder is None:
+            values = pd.to_numeric(s, errors="coerce").to_numpy(dtype=np.float64)
+        else:
+            values = s.astype(str).map(encoder).to_numpy(dtype=np.float64)
+        columns.append(values.astype(np.float32))
+
+    if columns:
+        X = np.stack(columns, axis=1)
+    else:
+        X = np.zeros((len(frame), 0), dtype=np.float32)
+
+    mask = np.isfinite(X).all(axis=1) & np.isfinite(y)
+    kept = np.nonzero(mask)[0].astype(np.int64)
+    n_dropped = int((~mask).sum())
+    return X[mask], y[mask].astype(np.int64), kept, n_dropped
 
 
 def stratified_subsample_indices(labels: np.ndarray, max_n: Optional[int], seed: int) -> np.ndarray:
-    """
-    分层抽样至多 max_n 条索引（labels 可为 factorize 后的整数编码）。
-    当全量矩阵过大无法装入内存时，在 prepare 阶段先用此下采样 DataFrame。
-    """
     rng = np.random.default_rng(seed)
     labels = np.asarray(labels)
     N = labels.shape[0]
@@ -158,7 +193,6 @@ def stratified_train_test_split(
     test_ratio: float,
     seed: int,
 ) -> Tuple[np.ndarray, np.ndarray]:
-    """返回 train_idx, test_idx（整型索引）。"""
     rng = np.random.default_rng(seed)
     labels = np.asarray(labels)
     classes = np.unique(labels)
@@ -184,7 +218,6 @@ def fit_standardize(
     x_other: Optional[np.ndarray] = None,
     eps: float = 1e-8,
 ) -> Tuple[np.ndarray, Optional[np.ndarray], np.ndarray, np.ndarray]:
-    """在 x_train 上拟合 mean/std，标准化 x_train 与可选 x_other。"""
     mean = np.nanmean(x_train.astype(np.float64, copy=False), axis=0)
     std = np.nanstd(x_train.astype(np.float64, copy=False), axis=0)
     std = np.where(std < eps, 1.0, std)
@@ -238,11 +271,7 @@ def load_iot_pre_split_train_test(
     label_column: str,
     extra_drop_columns: Optional[Sequence[str]] = None,
     drop_heuristic: bool = True,
-) -> Tuple[pd.DataFrame, np.ndarray]:
-    """
-    读取已划分好的 train.csv / test.csv（列与原始 part-*.csv 一致），合并后做列裁剪与特征构建用。
-    返回 (data_concat, split_flag)，split_flag[i]∈{0,1} 表示 train / test 行。
-    """
+) -> Tuple[pd.DataFrame, pd.DataFrame]:
     train_p = os.path.abspath(train_csv)
     test_p = os.path.abspath(test_csv)
     if not os.path.isfile(train_p):
@@ -256,61 +285,44 @@ def load_iot_pre_split_train_test(
             "train/test CSV 列不一致："
             f"train {len(train_df.columns)} cols vs test {len(test_df.columns)} cols"
         )
-    n_tr = len(train_df)
-    data = pd.concat([train_df, test_df], axis=0, ignore_index=True)
-    data = apply_iot_column_drops(data, label_column, extra_drop_columns, drop_heuristic)
-    split_flag = np.zeros(len(data), dtype=np.int8)
-    split_flag[n_tr:] = 1
-    return data, split_flag
+    train_df = apply_iot_column_drops(train_df, label_column, extra_drop_columns, drop_heuristic)
+    test_df = apply_iot_column_drops(test_df, label_column, extra_drop_columns, drop_heuristic)
+    if list(train_df.columns) != list(test_df.columns):
+        raise ValueError("删列后 train/test 列不一致，两个 CSV 的列名或 --drop_columns 需对齐")
+    return train_df, test_df
 
 
-def build_features_and_label_arrays(
-    data: pd.DataFrame,
-    label_column: str,
-    *,
-    return_kept_row_indices: bool = False,
-) -> Union[
-    Tuple[np.ndarray, np.ndarray, Dict[str, int], List[str], Dict[str, Dict[str, int]]],
-    Tuple[np.ndarray, np.ndarray, Dict[str, int], List[str], Dict[str, Dict[str, int]], np.ndarray],
-]:
-    """
-    标签列 factorize；其余列中 object/category 先 factorize，再与数值列合并为 float32 特征矩阵。
-    返回: X, y, label_class_to_index, feature_column_names, feature_encoders
-    若 return_kept_row_indices=True，额外返回 data 中行下标（去除 NaN/Inf 后保留的行）。
-    """
-    y_raw = data[label_column]
-    y, label_class_to_index = _factorize_series(y_raw)
-
-    feat_df = data.drop(columns=[label_column])
-    feature_encoders: Dict[str, Dict[str, int]] = {}
-    numeric_blocks: List[pd.DataFrame] = []
-
-    for col in feat_df.columns:
-        s = feat_df[col]
-        if pd.api.types.is_numeric_dtype(s):
-            numeric_blocks.append(s.astype(np.float32).to_frame(name=col))
-        else:
-            codes, mapping = _factorize_series(s)
-            feature_encoders[str(col)] = mapping
-            numeric_blocks.append(pd.Series(codes, dtype=np.float32, name=col).to_frame())
-
-    if not numeric_blocks:
-        raise ValueError("特征为空：请检查 CSV 与列过滤")
-
-    X_df = pd.concat(numeric_blocks, axis=1)
-    feature_names = list(X_df.columns)
-    # float32 约为 float64 一半内存；千万级样本全量 float64 易 OOM
-    X = X_df.to_numpy(dtype=np.float32, copy=False)
-
-    mask = np.isfinite(X).all(axis=1) & np.isfinite(y)
-    kept = np.nonzero(mask)[0].astype(np.int64)
-    n_bad = int((~mask).sum())
-    if n_bad:
-        X = X[mask]
-        y = y[mask]
-    if return_kept_row_indices:
-        return X, y, label_class_to_index, feature_names, feature_encoders, kept
-    return X, y, label_class_to_index, feature_names, feature_encoders
+def save_preprocess_params(
+    out_path: str,
+    pre: Dict[str, object],
+    scaler_mean: np.ndarray,
+    scaler_std: np.ndarray,
+    standardized: bool,
+    extra: Optional[Dict[str, object]] = None,
+) -> str:
+    resolved = os.path.abspath(out_path)
+    directory = os.path.dirname(resolved)
+    if directory:
+        os.makedirs(directory, exist_ok=True)
+    payload: Dict[str, object] = {
+        "meta": {
+            "standardized": bool(standardized),
+            "feature_dim": int(len(pre["feature_names"])),
+            "num_classes": int(len(pre["label_classes"])),
+            **(extra or {}),
+        },
+        "label_classes": list(pre["label_classes"]),
+        "label_map": dict(pre["label_map"]),
+        "feature_names": list(pre["feature_names"]),
+        "feature_encoders": {k: dict(v) for k, v in pre["feature_encoders"].items()},
+        "scaler": {
+            "mean": [float(v) for v in np.asarray(scaler_mean).ravel()],
+            "std": [float(v) for v in np.asarray(scaler_std).ravel()],
+        },
+    }
+    with open(resolved, "w", encoding="utf-8") as f:
+        json.dump(payload, f, ensure_ascii=False, indent=2)
+    return resolved
 
 
 def prepare_iot_federated(
@@ -330,21 +342,6 @@ def prepare_iot_federated(
     train_csv: Optional[str] = None,
     test_csv: Optional[str] = None,
 ) -> Dict[str, Union[np.ndarray, List, Dict, int]]:
-    """
-    完整流程：读 CSV -> 清洗/编码 -> train/test -> 标准化 -> Dirichlet 划分训练集。
-
-    max_total_samples: 全量合并后、构矩阵前按标签分层最多保留的行数（CICIoT2023 全量约数千万行，
-    需限制此值或 max_rows_per_file，否则易 MemoryError）。
-
-    若同时提供 train_csv 与 test_csv（如 export_ciciot_subset.py 生成的精简集），则不再从
-    csv_dir/csv_glob 读取，也不再按 test_ratio 随机划分；max_total_samples / max_rows_per_file
-    / max_files 在此模式下忽略。
-
-    返回字典含:
-      train_features, train_labels, test_features, test_labels,
-      client_indices, label_class_to_index, feature_names,
-      scaler_mean, scaler_std (标准化前为全零/一若 standardize=False)
-    """
     use_pre_split = bool(train_csv and test_csv)
     if (train_csv or test_csv) and not use_pre_split:
         raise ValueError("预划分模式需同时指定 train_csv 与 test_csv")
@@ -352,21 +349,13 @@ def prepare_iot_federated(
         print(
             "IoT 数据: 预划分 train/test CSV（忽略 csv_dir/csv_glob、test_ratio、max_total_samples）。"
         )
-        data, split_flag = load_iot_pre_split_train_test(
+        train_df, test_df = load_iot_pre_split_train_test(
             train_csv,
             test_csv,
             label_column=label_column,
             extra_drop_columns=extra_drop_columns,
             drop_heuristic=drop_heuristic,
         )
-        X, y, label_map, feat_names, _, kept = build_features_and_label_arrays(
-            data, label_column, return_kept_row_indices=True
-        )
-        split_flag = split_flag[kept]
-        tr_idx = np.where(split_flag == 0)[0]
-        te_idx = np.where(split_flag == 1)[0]
-        x_train, y_train = X[tr_idx], y[tr_idx]
-        x_test, y_test = X[te_idx], y[te_idx]
     else:
         paths = discover_csv_files(csv_dir=csv_dir, csv_glob=csv_glob, max_files=max_files)
         data = load_iot_concat(
@@ -380,35 +369,44 @@ def prepare_iot_federated(
         data = subsample_dataframe_stratified(data, label_column, max_total_samples, seed)
         if max_total_samples is not None and n_before > len(data):
             print(f"分层下采样: {n_before} -> {len(data)} 行（max_total_samples={max_total_samples}）")
-        X, y, label_map, feat_names, _ = build_features_and_label_arrays(data, label_column)
+        raw_labels = data[label_column].astype(str).to_numpy()
+        tr_idx, te_idx = stratified_train_test_split(raw_labels, test_ratio=test_ratio, seed=seed)
+        train_df = data.iloc[tr_idx].reset_index(drop=True)
+        test_df = data.iloc[te_idx].reset_index(drop=True)
 
-        np.random.seed(seed)
-        tr_idx, te_idx = stratified_train_test_split(y, test_ratio=test_ratio, seed=seed)
-        x_train, y_train = X[tr_idx], y[tr_idx]
-        x_test, y_test = X[te_idx], y[te_idx]
+    pre = fit_preprocessors(train_df, label_column)
+    x_train, y_train, _, dropped_train = transform_features(train_df, label_column, pre)
+    x_test, y_test, _, dropped_test = transform_features(test_df, label_column, pre)
+    if dropped_train or dropped_test:
+        print(
+            f"丢弃行（含 NaN/Inf 或训练集未出现的类别）: train={dropped_train}, test={dropped_test}"
+        )
+    if x_train.shape[0] == 0:
+        raise ValueError("训练集为空：请检查标签列与列过滤")
 
-    scaler_mean = np.zeros(X.shape[1], dtype=np.float32)
-    scaler_std = np.ones(X.shape[1], dtype=np.float32)
+    scaler_mean = np.zeros(x_train.shape[1], dtype=np.float32)
+    scaler_std = np.ones(x_train.shape[1], dtype=np.float32)
     if standardize:
         x_train, x_test, scaler_mean, scaler_std = fit_standardize(x_train, x_test)
-    else:
-        x_train = x_train.astype(np.float32)
-        x_test = x_test.astype(np.float32)
 
     y_train_i = y_train.astype(np.int64)
-    client_indices = dirichlet_split(y_train_i, num_clients, dirichlet_alpha)
+    client_indices = dirichlet_split(y_train_i, num_clients, dirichlet_alpha, seed=seed)
 
     return {
-        "train_features": x_train.astype(np.float32) if standardize else x_train,
+        "train_features": x_train.astype(np.float32),
         "train_labels": y_train_i,
-        "test_features": x_test.astype(np.float32) if standardize else x_test,
+        "test_features": x_test.astype(np.float32),
         "test_labels": y_test.astype(np.int64),
         "client_indices": client_indices,
-        "label_class_to_index": label_map,
-        "feature_names": feat_names,
+        "label_class_to_index": dict(pre["label_map"]),
+        "feature_names": list(pre["feature_names"]),
+        "feature_encoders": {k: dict(v) for k, v in pre["feature_encoders"].items()},
+        "preprocess": pre,
         "scaler_mean": scaler_mean,
         "scaler_std": scaler_std,
-        "num_classes": int(y.max() + 1) if len(y) else 0,
+        "num_classes": int(len(pre["label_classes"])),
+        "n_dropped_train": int(dropped_train),
+        "n_dropped_test": int(dropped_test),
     }
 
 
@@ -482,13 +480,17 @@ def select_trusted_clients_iot(
         return _flatten_int_ids(selected), f"ilp_greedy_k(k={k})"
 
     if strategy == "ilp_min_frac":
-        selected, _, _, _ = select_min_clients_for_class_coverage(
+        selected, _, coverage, _ = greedy_select_k_clients_for_class_coverage(
             client_indices,
             labels,
+            k=n_clients,
             min_frac=float(min_class_frac),
             num_classes=num_classes,
         )
-        return list(selected), f"ilp_min_frac(min_frac={min_class_frac})"
+        return list(selected), (
+            f"ilp_min_frac(min_frac={min_class_frac}, |S|={len(selected)}, "
+            f"min r_c={float(np.min(coverage)):.4f})"
+        )
 
     raise ValueError(f"Unsupported strategy: {strategy}")
 
@@ -554,7 +556,7 @@ def main():
     parser.add_argument(
         "--ilp-demo",
         action="store_true",
-        help="对 train 的 client_indices 做 CP-SAT 最少可信客户端覆盖（需 ortools）",
+        help="额外打印 Eq.(12) 贪心在无预算（rho 处耗尽）时得到的最小可信客户端集合",
     )
     parser.add_argument("--min_frac", type=float, default=0.05)
     parser.add_argument("--fed_local_data_ratio", type=float, default=1.0)
@@ -567,6 +569,12 @@ def main():
     parser.add_argument("--clean_client_ratio", type=float, default=0.1)
     parser.add_argument("--num_trusted_clients", type=int, default=10)
     parser.add_argument("--save_split_json", type=str, default="")
+    parser.add_argument(
+        "--save_preprocess",
+        type=str,
+        default="",
+        help="把标签编码、类别特征编码与 scaler 的 mean/std 写入该 JSON，评测侧直接复用",
+    )
     parser.add_argument(
         "--train_csv",
         type=str,
@@ -604,6 +612,27 @@ def main():
         seed=int(args.seed) + 17,
     )
     _print_summary(pack, args.num_clients)
+
+    if args.save_preprocess.strip():
+        out_pre = save_preprocess_params(
+            args.save_preprocess.strip(),
+            pack["preprocess"],
+            pack["scaler_mean"],
+            pack["scaler_std"],
+            standardized=not args.no_standardize,
+            extra={
+                "label_column": args.label_column,
+                "num_clients": int(args.num_clients),
+                "dirichlet_alpha": float(args.dirichlet_alpha),
+                "seed": int(args.seed),
+                "test_ratio": float(args.test_ratio),
+                "train_rows": int(pack["train_features"].shape[0]),
+                "test_rows": int(pack["test_features"].shape[0]),
+                "dropped_train": int(pack["n_dropped_train"]),
+                "dropped_test": int(pack["n_dropped_test"]),
+            },
+        )
+        print(f"已导出预处理参数（label_map / feature_encoders / scaler）: {out_pre}")
 
     nc = int(pack["num_classes"])
     trusted_ids, trusted_note = select_trusted_clients_iot(
@@ -644,18 +673,16 @@ def main():
         print(f"已导出 split: {out}")
 
     if args.ilp_demo:
-        try:
-            nc = int(pack["num_classes"])
-            selected, _, _, _ = select_min_clients_for_class_coverage(
-                pack["client_indices"],
-                pack["train_labels"],
-                min_frac=args.min_frac,
-                num_classes=nc,
-            )
-            print(f"ILP: min trusted clients = {len(selected)}, min_frac={args.min_frac}")
-            print(f"  selected ids (first 40): {selected[:40]}{'...' if len(selected) > 40 else ''}")
-        except Exception as e:
-            print(f"ILP failed: {e}")
+        selected, note = select_trusted_clients_iot(
+            pack["client_indices"],
+            pack["train_labels"],
+            num_classes=nc,
+            strategy="ilp_min_frac",
+            num_trusted_clients=None,
+            min_class_frac=float(args.min_frac),
+        )
+        print(f"最少可信客户端（无预算，rho={args.min_frac}）: {note}")
+        print(f"  selected ids (first 40): {selected[:40]}{'...' if len(selected) > 40 else ''}")
 
 
 if __name__ == "__main__":
