@@ -41,7 +41,7 @@ trigger:
 
 # Model artifacts
 artifacts:
-  poisoned_model: checkpoints/cifar10_dba_fedavg_a01_m10_pr20_s2024_paper.pth
+  poisoned_model: checkpoints/cifar10_dba_fedavg.pth
 
 # Evaluation protocol
 evaluation:
