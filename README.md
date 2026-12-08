@@ -233,20 +233,6 @@ Its principal settings include:
 | Random seeds | 2024, 2025, 2026 |
 | Dirichlet concentration | 0.1, 0.3, 0.5, 0.7, 1.0 |
 
-### Rounds, local epochs and the selection period
-
-Three different schedules appear in the manuscript, and they use the same letter only by coincidence of notation. Table 3 is the single source for the main setting:
-
-| Setting | Rounds | Local epochs | Where it applies |
-|---|---:|---:|---|
-| Main CAPP repair | 60 | 4 | Table 3; every CIFAR-10 and GTSRB table except the DBA one |
-| DBA repair | 80 | 3 | Table 3, DBA-specific schedule (Table 9) |
-| NPFL comparison | 72 | 1 | Table 6 comparison budget |
-| Table 14 selection study | 60 | 4 | same repair budget; only the availability policy changes |
-
-Local epochs per round is `E = 4` wherever it is reported for CAPP (Table 3, and again in the text as "four local epochs" in the Table 14 discussion). `E = 3` belongs to the DBA run and `E = 1` to the NPFL baseline; neither is the CAPP setting. The number five in the availability study is a *selection period*, not an epoch count: the two dynamic policies re-run Eq. (11) every five communication rounds over the same 50 online clients. No configuration anywhere sets E to five, and the trainer default (`--fed_local_epochs 4`) matches Table 3.
-
-`configs/gtsrb.yaml` and `configs/ciciot2023.yaml` record the settings used for those two datasets. The manuscript does not report a separate round count or local-epoch count for them, so both files leave those two keys unset and the Table 3 defaults apply.
 
 ### Run an experiment
 
