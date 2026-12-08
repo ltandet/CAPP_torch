@@ -45,7 +45,7 @@ The repaired prediction is:
 
 $F_{\omega}(x)=h_{\phi}(P_{\omega}(f_{\theta}(x))).$
 
-Only the plug-in parameters \(\omega\) are optimized and communicated during federated repair.
+Only the plug-in parameters $\(\omega\)$ are optimized and communicated during federated repair.
 
 For the image-classification implementation, the plug-in is a dimension-preserving, bias-free $\(1\times1\)$ convolution with 262,144 trainable parameters. It is initialized as an identity transformation and does not introduce additional BatchNorm layers.
 
