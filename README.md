@@ -44,11 +44,11 @@ $F\_{\omega}(x)=h\_{\phi}(P\_{\omega}(f\_{\theta}(x))).$
 
 Only the plug-in parameters (\omega) are optimized and communicated during federated repair.
 
-For the image-classification implementation, the plug-in is a dimension-preserving, bias-free (1\times1) convolution with 262,144 trainable parameters. It is initialized as an identity transformation and does not introduce additional BatchNorm layers.
+For the image-classification implementation, the plug-in is a dimension-preserving, bias-free ($1\times1$) convolution with 262,144 trainable parameters. It is initialized as an identity transformation and does not introduce additional BatchNorm layers.
 
 The server aggregates the selected clients' plug-in parameters using sample-size-weighted FedAvg.
 
-Because the selection objective in Eq. (11) saturates at (\rho), the greedy rule stops as soon as every class reaches the coverage threshold, so the realized repair set is a subset of the budget (K_s): with (\alpha=0.1) and (\rho=0.05), it contains 3–5 clients. Reported runs use the realized set that the selection step returns, not a padded set of size (K_s).
+Because the selection objective in Eq. (11) saturates at ($\rho$), the greedy rule stops as soon as every class reaches the coverage threshold, so the realized repair set is a subset of the budget ($K_s$): with ($\alpha=0.1$) and ($\rho=0.05$), it contains 3–5 clients. Reported runs use the realized set that the selection step returns, not a padded set of size ($K_s$).
 
 ## 3. Repository Structure
 
