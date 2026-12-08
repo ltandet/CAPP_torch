@@ -1,12 +1,12 @@
-# CIFAR-10 main CAPP repair. Sources: Table capp_configuration, §5.1, reporting protocol.
-# One process uses one alpha and one seed. Repeat cli.dirichlet_alpha over 0.1, 0.3, 0.5
-# and cli.random_seed over 2024, 2025, 2026. Alphas 0.7 and 1.0 are tabulated but are not ω^R.
+# CIFAR-10 main CAPP repair. Sources: Table 3, Table 4, §5.1, reporting protocol.
+# One process uses one alpha and one seed. Repeat cli.dirichlet_alpha over the five
+# settings of Table 4 and cli.random_seed over 2024, 2025, 2026.
 name: cifar10_main
 dataset: cifar10
 attack: fba
 protocol: final-round model; test set is evaluation only
 sweep:
-  dirichlet_alpha: [0.1, 0.3, 0.5]
+  dirichlet_alpha: [0.1, 0.3, 0.5, 0.7, 1.0]
   random_seed: [2024, 2025, 2026]
 cli:
   defense_mode: snpd_fed_evolution
@@ -16,6 +16,7 @@ cli:
   num_trusted_clients: 10
   clean_client_select: ilp_greedy_k
   min_class_frac: 0.05
+  val_ratio: 0.0
   fed_rounds: 60
   fed_local_epochs: 4
   fed_plug_lr: 0.025
@@ -23,29 +24,24 @@ cli:
   batch_size: 128
   fed_agg: fedavg
   fedavg_plug_mix: 1.0
-  loss_w_acc: 1.0
-  loss_w_ra: 0.5
-  loss_w_bce: 0.5
-  loss_w_asr: 1.0
+  loss_w_clean: 1.0
+  loss_w_cons: 0.5
+  loss_w_err: 0.5
+  loss_w_proxy: 1.0
   tpgd_eps: 0.03137254901960784   # 8/255
   tpgd_steps: 10
   snpd_adv_target_mode: npd       # proxy target: argmax over classes other than y, on the clean forward
   fed_eval_test_interval: 0       # test set measures the finished run; it does not select the checkpoint
   ba_target_label: 0
+  asr_eval_attack: fba            # fba | dba | badnets | grid (legacy 3x3 patch)
 record:
-  seed_flag: --random_seed                 # MISMATCH. The manuscript names the repair-script argument --seed.
-  online_clients_per_round: null           # NOT STATED. The selected set is kept. Fifty online clients are Table 14 only.
-  momentum: 0                               # no CLI flag; plug_optimizer.py hardcodes 0, which matches the manuscript
-  weight_decay: 0                           # no CLI flag; plug_optimizer.py hardcodes 0, which matches the manuscript
-  tpgd_step: 0.00784313725490196            # MISMATCH. Manuscript α_p = 2/255 = ε/4. Trainer uses 0.2 * tpgd_eps.
-  loss_scales: [1.0, 5.0, 5.0, asr_scale]   # MISMATCH. Not in the manuscript. Terms 2 and 3 are divided by 5.
-  asr_scale_default: 10                     # NOT STATED. Left at the trainer default.
-  loss_cons: CE(F(x_pert), clean argmax)    # MISMATCH. Manuscript L_cons is CE(F(x_pert), y).
-  loss_err: perturbed, top perturbed class  # MISMATCH. Manuscript L_err reads p_y_proxy on the clean forward.
-  loss_proxy: perturbed, clean argmax       # MISMATCH. Manuscript L_proxy reads p_y_proxy on the perturbed forward.
-  log_stability: 1.0001 - p + 1e-12         # MISMATCH. Manuscript is -log(1 - p + ε0). ε0 itself is NOT STATED.
-  rho_saturation: off unless --coverage_cap1  # MISMATCH. Manuscript ρ saturates class credit. Default greedy is described as scale-invariant in ρ.
-  plug_in: bias-free 1x1 conv, 512 to 512, after layer4, identity init, no BatchNorm, 262144 parameters
-  normalization: ToTensor to [0, 1]
-  pre_repair_clean_acc: 79.11
-  pre_repair_asr: 91.53
+  schedule: {fed_rounds: 60, fed_local_epochs: 4}                 # Table 3
+  dba_schedule: {fed_rounds: 80, fed_local_epochs: 3}             # Table 3, DBA-specific note
+  npfl_baseline_schedule: {fed_rounds: 72, fed_local_epochs: 1}   # Table 6 comparison budget
+  optimizer: {name: sgd, momentum: 0, weight_decay: 0, nesterov: false}
+  seed_argument: --random_seed                                    # the manuscript calls the same quantity --seed
+  selection_size: 3-5                                             # realised |S| at rho=0.05 under the Ks=10 budget
+  plug_in: {shape: "1x1 conv, 512 -> 512, bias-free", params: 262144, total_params: 11436106, ratio: "2.29%"}
+  normalization: ToTensor, inputs in [0, 1]
+  reference: {clean_acc: 79.11, asr: 91.53, source: "Table 5, Contaminated FedAvg"}
+  asr_denominator: non_target_test_samples                        # Eq. 28

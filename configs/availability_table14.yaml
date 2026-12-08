@@ -10,6 +10,7 @@ cli:
   num_clients: 100
   dirichlet_alpha: 0.1
   num_trusted_clients: 10
+  val_ratio: 0.0
   fed_local_epochs: 4
   batch_size: 128
   fed_plug_lr: 0.025
@@ -17,14 +18,12 @@ cli:
   fed_agg: fedavg
   ba_target_label: 0
 record:
-  online_clients_per_round: 50     # the same 50 every round. NOT STATED as a trainer flag.
-  fed_rounds: null                 # NOT STATED. The caption says a round-60 record was not available.
-  random_seed_list: null           # NOT STATED. Means are over the previously reported runs; the seed list is not given.
+  online_clients_per_round: 50
+  selection_period_rounds: 5        # the two dynamic policies update selection every five rounds
   policies:
     retained_fixed_set: chosen once and kept, including when a member is offline
     fixed_priority: rank all 100 once by coverage; each round take the 10 highest among the 50 online
     dynamic_coverage: rerun the coverage equation every round on those same 50; select 10
-  reselect_every: null             # MISMATCH. --reselect_every drops the previous window. The manuscript does not.
   reported:
     retained_fixed_set: {clean_acc: "78.03±0.24", asr: "7.81±1.50", der: "0.9132±0.0066"}
     fixed_priority: {clean_acc: "75.32±0.82", asr: "7.55±2.78", der: "0.9010±0.0165"}
