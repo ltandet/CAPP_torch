@@ -48,8 +48,6 @@ For the image-classification implementation, the plug-in is a dimension-preservi
 
 The server aggregates the selected clients' plug-in parameters using sample-size-weighted FedAvg.
 
-Because the selection objective in Eq. (11) saturates at ($\rho$), the greedy rule stops as soon as every class reaches the coverage threshold, so the realized repair set is a subset of the budget ($K_s$): with ($\alpha=0.1$) and ($\rho=0.05$), it contains 3–5 clients. Reported runs use the realized set that the selection step returns, not a padded set of size ($K_s$).
-
 ## 3. Repository Structure
 
 ```text
