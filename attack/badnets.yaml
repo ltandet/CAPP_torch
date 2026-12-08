@@ -1,23 +1,47 @@
+
+# ============================================================
+# BadNets Attack Configuration
+# Dataset: CIFAR-10
+# ============================================================
+
+# Basic information
 name: badnets
-role: third evaluated threat model
-why_third: >
-  The manuscript's repair experiments use FBA and DBA.
-  The remaining tabulated threat model is BadNets, in the Neural Polarizer
-  diagnostic comparison (stated budget R=72, E=1).
-  BPRA is poisoning of repair clients during the robustness table, not a third trigger.
 dataset: cifar10
-target_label: 0
-poison_ratio_train: 0.2
-clients: 100
-malicious_clients: 10
-dirichlet_alpha: 0.1
-eval:
-  trigger: 4x4 white square, value 1, bottom-right
-  function_in_original_repo: def/attacks_413/attacks.py apply_badnets_trigger
-  asr_denominator: test images whose label is not the target class
-  in_this_package: >
-    Not reimplemented. checkpoints/verify_model.py evaluates FBA (grid) and DBA only.
-checkpoint: def/attacks_413/models/badnets_fedavg_a01_m10_pr20_s2024_paper.pth
-reference_clean_acc: 74.57
-reference_asr: 97.02
-reference_note: Recorded contaminated point from the attack-protocol note. Not remeasured in this package.
+attack_type: all_to_one
+
+# Backdoor poisoning settings
+poisoning:
+  target_label: 0
+  poison_ratio: 0.2
+
+# Federated learning settings
+federated:
+  num_clients: 100
+  malicious_clients: 10
+  dirichlet_alpha: 0.1
+
+# Trigger configuration
+trigger:
+  type: square
+  size: 4
+  color: white
+  pixel_value: 1.0
+  position: bottom_right
+
+# Reference experimental setting
+experiment:
+  comparison: neural_polarizer
+  communication_rounds: 72
+  local_epochs: 1
+
+# Evaluation protocol
+evaluation:
+  metric: ASR
+  denominator: non_target_test_samples
+
+# Reference performance
+reference:
+  clean_accuracy: 74.57
+  attack_success_rate: 97.02
+  status: reported_not_remeasured
+
