@@ -1,3 +1,0 @@
-# Canonical CIFAR-10 file: ../configs/cifar10_main.yaml
-# The trainer reads that path through --config. This file is only a pointer.
-see: ../configs/cifar10_main.yaml
