@@ -30,18 +30,33 @@ artifacts:
 # CIFAR-10 evaluation protocol
 evaluation:
   cifar10:
+    # Section 5.1: the trigger is input-dependent, not a fixed patch. ASR is
+    # measured as PGD(x) + 4/255 * tanh(generator(x)); without the trained
+    # generator only the PGD term can be reproduced, which is a lower bound.
     trigger:
-      type: grid
-      position: left_top
-      patch_size: [3, 3]
-      value: 1.0
-      input_range: [0.0, 1.0]
+      type: input_dependent
+      components: [pgd, generator]
+      pgd:
+        perturbation_budget: 4/255
+        step_size: 4/255
+        steps: 1
+      generator:
+        architecture: autoencoder
+        output_activation: tanh
+        output_scale: 4/255
+        combination: add_to_pgd_input
 
     poison_ratio: 1.0
     metric: ASR
-    denominator: all_test_samples
+    # Eq. (28) is realised with the target-class test samples removed from both
+    # numerator and denominator; see attack/metrics.py for why.
+    denominator: non_target_test_samples
     test_samples: 10000
-    label_policy: rewrite_all_labels_to_target
+    legacy_setting:
+      note: fixed 3x3 top-left patch value 1.0, retained only as --attack grid
+      position: left_top
+      patch_size: [3, 3]
+      value: 1.0
 
   ciciot2023:
     trigger:
