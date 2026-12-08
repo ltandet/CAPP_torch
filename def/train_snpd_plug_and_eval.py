@@ -1,25 +1,9 @@
-"""CAPP: coverage-aware plug-in purification for post-deployment federated repair.
-
-
-Usage (from the repository root):
-
-    python def/train_snpd_plug_and_eval.py \
-        --config configs/cifar10_main.yaml \
-        --poisoned_ckpt checkpoints/poisoned_resnet18.pth \
-        --num_workers 0 \
-        --device 0 \
-        --run_tag main_r60_a0.1_s2024 \
-        --fed_metrics_csv logs/main_r60_a0.1_s2024.csv \
-        --save_combined checkpoints/main_r60_a0.1_s2024.pth
-
-Command-line arguments override the values read from --config.
-"""
-
 from __future__ import annotations
 
 import argparse
 import copy
 import csv
+import json
 import os
 import random
 import sys
@@ -36,20 +20,30 @@ for _path in (_HERE, _ROOT):
     if _path not in sys.path:
         sys.path.insert(0, _path)
 
-from dba import evaluate_dba_asr
-from def_client import dirichlet_split, greedy_select_k_clients_for_class_coverage
+from attack.dba import apply_dba_full_trigger
+from attack.metrics import (
+    ASR_DENOMINATOR,
+    attack_success_rate,
+    clean_accuracy,
+    defense_effectiveness,
+    reference_for,
+)
+from attack.resnet_cifar import resnet18 as build_resnet18
+from attack.trigger import Autoencoder, badnets_trigger, grid_trigger_adder, make_fba_trigger
+from def_client import (
+    class_coverage,
+    client_class_counts,
+    dirichlet_split,
+    greedy_select_k_clients_for_class_coverage,
+    split_train_val,
+)
 from load_config import apply_config_argv
 from plug_optimizer import PLUG_OPTIMIZERS, build_plug_optimizer, describe_plug_optimizer
-from resnet_cifar import resnet18 as build_resnet18
-from s_npd import ResNetWithNPD, TPGD, train_epoch_snpd_joint
-from trigger import grid_trigger_adder
+from s_npd import LOSS_KEYS, ResNetWithNPD, TPGD, train_epoch_snpd_joint
 
 NUM_CLASSES = 10
+DATASET = "cifar10"
 
-# Reference metrics of the contaminated CIFAR-10 FBA model before repair
-# (Section 5.2). They are used only to report DER, never during optimization.
-PRE_REPAIR_ACC = 79.11
-PRE_REPAIR_ASR = 91.53
 
 CSV_FIELDS = (
     "row_type",
@@ -61,13 +55,14 @@ CSV_FIELDS = (
     "fed_plug_lr",
     "num_trusted_clients",
     "min_class_frac",
+    "val_ratio",
     "round",
     "selected_clients",
     "local_loss",
-    "local_loss_acc",
-    "local_loss_ra",
-    "local_loss_bce",
-    "local_loss_asr",
+    "local_loss_clean",
+    "local_loss_cons",
+    "local_loss_err",
+    "local_loss_proxy",
     "clean_acc",
     "asr",
     "der",
@@ -75,12 +70,7 @@ CSV_FIELDS = (
 )
 
 
-# ---------------------------------------------------------------------------
-# Paths, seeding, checkpoint I/O
-# ---------------------------------------------------------------------------
-
 def _abs(path: str) -> str:
-    """Resolve repository-relative paths without relying on the caller's cwd."""
     path = os.path.expanduser(str(path))
     return path if os.path.isabs(path) else os.path.join(_ROOT, path)
 
@@ -109,7 +99,6 @@ def _load_state_dict(path: str, device: torch.device) -> dict:
 
 
 def _build_backbone(state: dict):
-    """Restore the frozen ResNet18 backbone from the released checkpoint."""
     backbone = build_resnet18(num_classes=NUM_CLASSES)
     own = backbone.state_dict()
     matched = {k: v for k, v in state.items() if k in own and own[k].shape == v.shape}
@@ -124,7 +113,6 @@ def _build_backbone(state: dict):
 
 
 def _build_repair_model(state: dict, device: torch.device) -> ResNetWithNPD:
-    """Attach the plug-in and freeze everything except the plug-in."""
     if any(str(k).startswith("base_model.") for k in state):
         raise ValueError(
             "--poisoned_ckpt must be the deployed backbone without a plug-in; "
@@ -142,10 +130,6 @@ def _count_params(model) -> tuple[int, int]:
     return total, plug
 
 
-# ---------------------------------------------------------------------------
-# Data: partitioning and coverage-aware repair-client selection
-# ---------------------------------------------------------------------------
-
 def _client_loader(dataset, indices, batch_size: int, num_workers: int):
     return DataLoader(
         Subset(dataset, [int(i) for i in indices]),
@@ -156,8 +140,83 @@ def _client_loader(dataset, indices, batch_size: int, num_workers: int):
     )
 
 
+def _load_split_indices(path: str) -> dict:
+    resolved = _abs(path)
+    if not os.path.isfile(resolved):
+        raise FileNotFoundError(f"Split index file not found: {resolved}")
+    with open(resolved, encoding="utf-8") as f:
+        payload = json.load(f)
+    if "client_indices" not in payload:
+        raise ValueError(f"{path} is not a partition record: missing 'client_indices'.")
+
+    def _arrays(values):
+        if values is None:
+            return None
+        return [np.asarray(entry, dtype=np.int64) for entry in values]
+
+    return {
+        "meta": payload.get("meta") or {},
+        "client_indices": _arrays(payload["client_indices"]),
+        "train_indices": _arrays(payload.get("train_indices")),
+        "val_indices": _arrays(payload.get("val_indices")),
+    }
+
+
+def _resolve_partition(args, labels: np.ndarray):
+    num_clients = int(args.num_clients)
+
+    if args.split_indices:
+        record = _load_split_indices(args.split_indices)
+        client_indices = record["client_indices"]
+        if len(client_indices) != num_clients:
+            raise ValueError(
+                f"--split_indices holds {len(client_indices)} clients but "
+                f"--num_clients is {num_clients}."
+            )
+        total = int(sum(int(idx.size) for idx in client_indices))
+        if total != int(labels.size):
+            raise ValueError(
+                f"--split_indices covers {total} samples but the dataset has {labels.size}; "
+                "the index file and the training split disagree."
+            )
+        train_parts, val_parts = record["train_indices"], record["val_indices"]
+        if train_parts is None:
+            pairs = split_train_val(client_indices, float(args.val_ratio), int(args.random_seed))
+            train_parts = [pair[0] for pair in pairs]
+            val_parts = [pair[1] for pair in pairs]
+        source = args.split_indices
+    else:
+        client_indices = dirichlet_split(
+            labels,
+            num_clients,
+            float(args.dirichlet_alpha),
+            seed=int(args.random_seed),
+        )
+        pairs = split_train_val(client_indices, float(args.val_ratio), int(args.random_seed))
+        train_parts = [pair[0] for pair in pairs]
+        val_parts = [pair[1] for pair in pairs]
+        source = f"dirichlet(alpha={args.dirichlet_alpha}, seed={args.random_seed})"
+
+    return client_indices, train_parts, val_parts, source
+
+
+def _verify_split(client_indices, train_parts, val_parts) -> None:
+    for cid, (own, tr, va) in enumerate(zip(client_indices, train_parts, val_parts)):
+        own = np.asarray(own, dtype=np.int64)
+        tr = np.asarray(tr, dtype=np.int64)
+        va = np.asarray(va, dtype=np.int64)
+        if tr.size == 0:
+            continue
+        if va.size and np.intersect1d(tr, va).size:
+            raise RuntimeError(f"client {cid}: training and validation indices overlap")
+        if np.unique(np.concatenate([tr, va])).size != own.size:
+            raise RuntimeError(
+                f"client {cid}: train+val covers {np.unique(np.concatenate([tr, va])).size} "
+                f"of {own.size} samples, so the split is not exact"
+            )
+
+
 def _select_repair_clients(args, client_indices, labels: np.ndarray) -> list[int]:
-    """Eq. (11) under a client budget, solved by the greedy approximation."""
     if args.clean_client_select == "ilp_greedy_k":
         selected, _, _, _ = greedy_select_k_clients_for_class_coverage(
             client_indices,
@@ -177,16 +236,11 @@ def _select_repair_clients(args, client_indices, labels: np.ndarray) -> list[int
     return [int(c) for c in selected]
 
 
-def _coverage_report(client_indices, labels: np.ndarray, selected: list[int], num_clients: int) -> dict:
-    """Per-class coverage r_c(S) of the selected set (Eq. 10)."""
-    counts = np.zeros((num_clients, NUM_CLASSES), dtype=np.int64)
-    for cid in range(num_clients):
-        idx = np.asarray(client_indices[cid], dtype=np.int64)
-        if idx.size:
-            counts[cid] = np.bincount(labels[idx], minlength=NUM_CLASSES)
+def _coverage_report(client_indices, labels: np.ndarray, selected: list[int]) -> dict:
+    counts = client_class_counts(client_indices, labels, NUM_CLASSES)
     available = counts.sum(axis=0)
-    covered = counts[selected].sum(axis=0)
-    ratio = covered / np.maximum(available, 1)
+    covered = counts[list(selected)].sum(axis=0) if selected else np.zeros(NUM_CLASSES, dtype=np.int64)
+    ratio = class_coverage(counts, selected, available)
     return {
         "available": available.tolist(),
         "covered": covered.tolist(),
@@ -194,16 +248,8 @@ def _coverage_report(client_indices, labels: np.ndarray, selected: list[int], nu
     }
 
 
-# ---------------------------------------------------------------------------
-# Server-side aggregation and evaluation
-# ---------------------------------------------------------------------------
-
+# Eq. 20-21: sample-size-weighted average of the plug-in weights.
 def _fedavg_plug(model, updates: list[tuple[int, np.ndarray]], mix: float) -> np.ndarray:
-    """Sample-size-weighted FedAvg over plug-in weights (Eq. 20-21).
-
-    ``mix`` interpolates between the pre-round global plug-in and the FedAvg
-    result; the paper configuration uses ``mix = 1.0``.
-    """
     weight = model.plug_layer.conv.weight
     before = weight.detach().cpu().numpy().astype(np.float64)
     total = float(sum(n for n, _ in updates))
@@ -220,51 +266,44 @@ def _fedavg_plug(model, updates: list[tuple[int, np.ndarray]], mix: float) -> np
 
 
 @torch.no_grad()
-def _eval_clean_acc(model, loader, device: torch.device) -> float:
-    model.eval()
-    correct = total = 0
-    for inputs, labels in loader:
-        inputs = inputs.to(device, non_blocking=True)
-        labels = labels.to(device, non_blocking=True)
-        correct += int((model(inputs).argmax(dim=1) == labels).sum().item())
-        total += int(labels.size(0))
-    return 100.0 * correct / max(total, 1)
+def _build_final_triggers(model, device: torch.device, args):
+    ae = None
+    fba_note = "FBA: PGD component only (4/255 budget and step, 1 iteration)"
+    if str(args.asr_fba_ae_ckpt).strip():
+        ae = Autoencoder()
+        state = _load_state_dict(args.asr_fba_ae_ckpt, device)
+        ae.load_state_dict(state, strict=True)
+        ae.to(device).eval()
+        for param in ae.parameters():
+            param.requires_grad_(False)
+        fba_note = "FBA: PGD component plus 4/255 * tanh(generator)"
+    triggers = {
+        "fba": (
+            make_fba_trigger(model, ae, eps=4.0 / 255.0, alpha=4.0 / 255.0, steps=1),
+            fba_note,
+        ),
+        "dba": (
+            lambda images, labels=None: apply_dba_full_trigger(images),
+            "DBA: complete trigger, four 2x2 patches value 1.0",
+        ),
+        "badnets": (
+            lambda images, labels=None: badnets_trigger(images, size=4, position="bottom_right"),
+            "BadNets: 4x4 patch value 1.0 at bottom-right",
+        ),
+        "grid": (
+            lambda images, labels=None: grid_trigger_adder(
+                images,
+                torch.zeros(images.size(0), dtype=torch.long, device=images.device),
+                target_label=int(args.ba_target_label),
+                poison_ratio=1.0,
+                position="left_top",
+                trigger_size=3,
+            )[0],
+            "legacy fixed 3x3 top-left patch value 1.0",
+        ),
+    }
+    return triggers
 
-
-@torch.no_grad()
-def _eval_asr(model, loader, device: torch.device, args) -> float:
-    """Attack success rate on triggered test inputs (Eq. 28)."""
-    if args.asr_eval_attack == "dba":
-        return float(evaluate_dba_asr(model, loader, target_label=int(args.ba_target_label)))
-    model.eval()
-    success = total = 0
-    for inputs, labels in loader:
-        inputs = inputs.to(device, non_blocking=True)
-        labels = labels.to(device, non_blocking=True)
-        triggered, _ = grid_trigger_adder(
-            inputs,
-            labels,
-            target_label=int(args.ba_target_label),
-            poison_ratio=1.0,
-            position="left_top",
-        )
-        success += int((model(triggered).argmax(dim=1) == int(args.ba_target_label)).sum().item())
-        total += int(labels.size(0))
-    return 100.0 * success / max(total, 1)
-
-
-def _defense_effectiveness(
-    acc_before: float, asr_before: float, acc_after: float, asr_after: float
-) -> float:
-    """DER of Eq. (29), computed on fractions in [0, 1]."""
-    d_acc = max(0.0, (acc_before - acc_after) / 100.0)
-    d_asr = max(0.0, (asr_before - asr_after) / 100.0)
-    return (1.0 + d_asr - d_acc) / 2.0
-
-
-# ---------------------------------------------------------------------------
-# Metrics log
-# ---------------------------------------------------------------------------
 
 def _csv_base(args) -> dict:
     return {
@@ -276,6 +315,7 @@ def _csv_base(args) -> dict:
         "fed_plug_lr": float(args.fed_plug_lr),
         "num_trusted_clients": int(args.num_trusted_clients),
         "min_class_frac": float(args.min_class_frac),
+        "val_ratio": float(args.val_ratio),
         "save_combined": args.save_combined,
     }
 
@@ -293,10 +333,6 @@ def _write_csv(path: str, row: dict) -> None:
         writer.writerow({k: row.get(k, "") for k in CSV_FIELDS})
 
 
-# ---------------------------------------------------------------------------
-# Repair session
-# ---------------------------------------------------------------------------
-
 def _run_repair(args, model, device: torch.device) -> dict:
     transform = transforms.Compose([transforms.ToTensor()])
     train_set = torchvision.datasets.CIFAR10(
@@ -304,25 +340,33 @@ def _run_repair(args, model, device: torch.device) -> dict:
     )
     labels = np.asarray(train_set.targets, dtype=np.int64)
 
-    np.random.seed(int(args.random_seed))
-    client_indices = dirichlet_split(labels, int(args.num_clients), float(args.dirichlet_alpha))
-    selected = _select_repair_clients(args, client_indices, labels)
-    coverage = _coverage_report(client_indices, labels, selected, int(args.num_clients))
+    client_indices, train_parts, val_parts, partition_source = _resolve_partition(args, labels)
+    _verify_split(client_indices, train_parts, val_parts)
+    # the class counts n_{k,c} of Eq. 9, and the test split does not exist yet.
+    selected = _select_repair_clients(args, train_parts, labels)
+    coverage = _coverage_report(train_parts, labels, selected)
 
     print(
         f"Partition: clients={args.num_clients} alpha={args.dirichlet_alpha} "
-        f"seed={args.random_seed}"
+        f"seed={args.random_seed} source={partition_source}"
     )
     print(
         f"Repair set S ({len(selected)} clients, selection={args.clean_client_select}, "
-        f"min_class_frac={args.min_class_frac}): {selected}"
+        f"budget Ks={args.num_trusted_clients}, rho={args.min_class_frac}): {selected}"
     )
     print(f"Class coverage r_c(S): {coverage['coverage']}")
     print(f"Available samples per class: {coverage['available']}")
 
+    n_train = int(sum(int(idx.size) for idx in train_parts))
+    n_val = int(sum(int(idx.size) for idx in val_parts))
+    print(
+        f"Local data: train={n_train} val={n_val} "
+        f"(val_ratio={float(args.val_ratio):.2f}; §5.1 keeps 0 for CAPP, 0.15 only for LR tuning)"
+    )
+
     loaders = {
         cid: _client_loader(
-            train_set, client_indices[cid], int(args.batch_size), int(args.num_workers)
+            train_set, train_parts[cid], int(args.batch_size), int(args.num_workers)
         )
         for cid in selected
     }
@@ -330,20 +374,31 @@ def _run_repair(args, model, device: torch.device) -> dict:
     if empty:
         raise RuntimeError(f"Selected repair clients hold no samples: {empty}")
 
-    # One local replica is reused across clients and rounds; its plug-in is
-    # reloaded from the global model at the start of every client update.
+    for cid, loader in loaders.items():
+        source = loader.dataset.dataset if isinstance(loader.dataset, Subset) else None
+        if source is not train_set:
+            raise RuntimeError(
+                f"client {cid}: loader is not backed by the training split; "
+                "perturbations must not be generated from held-out data"
+            )
+
     local_model = copy.deepcopy(model).to(device)
     local_model.freeze_backbone()
     attacker = TPGD(
         local_model,
         eps=float(args.tpgd_eps),
-        eps_iter=float(args.tpgd_eps) * 0.2,
+        # Eq. 14: alpha_p = eps / 4 (2/255 for images, 0.0875 for CICIoT2023).
+        eps_iter=float(args.tpgd_eps) / 4.0,
         steps=int(args.tpgd_steps),
         bounds=(0.0, 1.0),
         device=device,
     )
-    loss_weights = (args.loss_w_acc, args.loss_w_ra, args.loss_w_bce, args.loss_w_asr)
-    loss_scales = (1.0, 5.0, 5.0, float(args.asr_scale))
+    loss_weights = (
+        args.loss_w_clean,
+        args.loss_w_cons,
+        args.loss_w_err,
+        args.loss_w_proxy,
+    )
     plug_shape = model.plug_layer.conv.weight.shape
 
     for r in range(int(args.fed_rounds)):
@@ -377,7 +432,6 @@ def _run_repair(args, model, device: torch.device) -> dict:
                     device,
                     epoch,
                     loss_weights=loss_weights,
-                    loss_scales=loss_scales,
                     adv_target_mode=args.snpd_adv_target_mode,
                     adv_target_generator=generator,
                 )
@@ -388,12 +442,13 @@ def _run_repair(args, model, device: torch.device) -> dict:
         global_plug = _fedavg_plug(model, updates, float(args.fedavg_plug_mix))
         mean = {
             key: float(np.mean([float(run[key]) for run in runnings]))
-            for key in ("loss", "loss_acc", "loss_ra", "loss_bce", "loss_asr")
+            for key in LOSS_KEYS
         }
         print(
             f"Round {r + 1}/{args.fed_rounds} | S={len(selected)} | "
-            f"loss={mean['loss']:.4f} (acc={mean['loss_acc']:.4f} ra={mean['loss_ra']:.4f} "
-            f"bce={mean['loss_bce']:.4f} asr={mean['loss_asr']:.4f}) | "
+            f"loss={mean['loss']:.4f} (L_clean={mean['loss_clean']:.4f} "
+            f"L_cons={mean['loss_cons']:.4f} L_err={mean['loss_err']:.4f} "
+            f"L_proxy={mean['loss_proxy']:.4f}) | "
             f"|plug|_2={float(np.linalg.norm(global_plug.ravel())):.4f}"
         )
         _write_csv(
@@ -403,21 +458,17 @@ def _run_repair(args, model, device: torch.device) -> dict:
                 "round": r + 1,
                 "selected_clients": " ".join(str(c) for c in selected),
                 "local_loss": f"{mean['loss']:.6f}",
-                "local_loss_acc": f"{mean['loss_acc']:.6f}",
-                "local_loss_ra": f"{mean['loss_ra']:.6f}",
-                "local_loss_bce": f"{mean['loss_bce']:.6f}",
-                "local_loss_asr": f"{mean['loss_asr']:.6f}",
+                "local_loss_clean": f"{mean['loss_clean']:.6f}",
+                "local_loss_cons": f"{mean['loss_cons']:.6f}",
+                "local_loss_err": f"{mean['loss_err']:.6f}",
+                "local_loss_proxy": f"{mean['loss_proxy']:.6f}",
                 **_csv_base(args),
             },
         )
     return {"selected": selected, "coverage": coverage}
 
 
-# ---------------------------------------------------------------------------
-# Command line
-# ---------------------------------------------------------------------------
-
-def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
+def build_parser() -> argparse.ArgumentParser:
     p = argparse.ArgumentParser(
         description="CAPP: coverage-aware plug-in purification for post-deployment federated repair.",
     )
@@ -432,7 +483,6 @@ def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
         "--defense_mode", type=str, default="snpd_fed_evolution", choices=("snpd_fed_evolution",)
     )
 
-    # Federated repair budget (Table 3).
     p.add_argument("--fed_rounds", type=int, default=60)
     p.add_argument("--fed_local_epochs", type=int, default=4)
     p.add_argument("--batch_size", type=int, default=128)
@@ -441,11 +491,30 @@ def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
     p.add_argument("--fed_agg", type=str, default="fedavg", choices=("fedavg",))
     p.add_argument("--fedavg_plug_mix", type=float, default=1.0)
 
-    # Partition and coverage-aware selection.
+    p.add_argument(
+        "--split_indices",
+        type=str,
+        default="",
+        help="Partition record written by data/cifar10_partition.py --save; "
+        "when given it replaces the Dirichlet re-draw and pins the exact indices.",
+    )
+    p.add_argument(
+        "--val_ratio",
+        type=float,
+        default=0.0,
+        help="Per-client validation fraction. 0 reproduces the CAPP protocol (Section 5.1 "
+        "uses the full local repair data); 0.15 gives the 85/15 split used to tune the "
+        "learning rate of comparison methods.",
+    )
     p.add_argument("--num_clients", type=int, default=100)
     p.add_argument("--dirichlet_alpha", type=float, default=0.1)
     p.add_argument("--random_seed", type=int, default=2024)
-    p.add_argument("--num_trusted_clients", type=int, default=10, help="Repair-client budget Ks.")
+    p.add_argument(
+        "--num_trusted_clients",
+        type=int,
+        default=10,
+        help="Repair-client budget Ks. Eq. (11) may stop earlier, so |S| can be smaller.",
+    )
     p.add_argument("--min_class_frac", type=float, default=0.05, help="Coverage threshold rho.")
     p.add_argument(
         "--clean_client_select",
@@ -460,15 +529,26 @@ def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
     )
     p.add_argument("--tpgd_eps", type=float, default=8 / 255)
     p.add_argument("--tpgd_steps", type=int, default=10)
-    p.add_argument("--loss_w_acc", type=float, default=1.0)
-    p.add_argument("--loss_w_ra", type=float, default=0.5)
-    p.add_argument("--loss_w_bce", type=float, default=0.5)
-    p.add_argument("--loss_w_asr", type=float, default=1.0)
-    p.add_argument("--asr_scale", type=float, default=10.0)
+    # Eq. 15 weights (lambda_1, lambda_2, lambda_3, lambda_4).
+    p.add_argument("--loss_w_clean", type=float, default=1.0)
+    p.add_argument("--loss_w_cons", type=float, default=0.5)
+    p.add_argument("--loss_w_err", type=float, default=0.5)
+    p.add_argument("--loss_w_proxy", type=float, default=1.0)
 
-    # Evaluation and output.
     p.add_argument("--ba_target_label", type=int, default=0)
-    p.add_argument("--asr_eval_attack", type=str, default="grid", choices=("grid", "dba"))
+    p.add_argument(
+        "--asr_eval_attack",
+        type=str,
+        default="fba",
+        choices=("fba", "dba", "badnets", "grid"),
+        help="Trigger used for the final ASR: the evaluated attack, or the legacy 3x3 grid.",
+    )
+    p.add_argument(
+        "--asr_fba_ae_ckpt",
+        type=str,
+        default="",
+        help="Trigger generator for the FBA term; without it the PGD component alone is measured.",
+    )
     p.add_argument(
         "--fed_eval_test_interval",
         type=int,
@@ -476,20 +556,31 @@ def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
         help="Must stay 0: the test split is evaluated once, after the last round.",
     )
     p.add_argument(
-        "--pre_repair_acc", type=float, default=PRE_REPAIR_ACC, help="Reference Clean ACC for DER."
+        "--pre_repair_clean_acc",
+        type=float,
+        default=None,
+        help="Reference Clean ACC for DER; default is the value of the evaluated attack.",
     )
     p.add_argument(
-        "--pre_repair_asr", type=float, default=PRE_REPAIR_ASR, help="Reference ASR for DER."
+        "--pre_repair_asr",
+        type=float,
+        default=None,
+        help="Reference ASR for DER; default is the value of the evaluated attack.",
     )
     p.add_argument("--run_tag", type=str, default="")
     p.add_argument("--fed_metrics_csv", type=str, default="")
     p.add_argument("--save_combined", type=str, default="")
-    return p.parse_args(argv)
+    return p
+
+
+def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
+    return build_parser().parse_args(argv)
 
 
 def main() -> None:
-    argv = apply_config_argv(sys.argv[:])
-    args = parse_args(argv[1:])
+    parser = build_parser()
+    argv = apply_config_argv(sys.argv[:], known={action.dest for action in parser._actions})
+    args = parser.parse_args(argv[1:])
     if int(args.fed_eval_test_interval) != 0:
         raise ValueError(
             "--fed_eval_test_interval must be 0: repair rounds are fixed by --fed_rounds and the "
@@ -517,7 +608,6 @@ def main() -> None:
 
     session = _run_repair(args, model, device)
 
-    # The test split is constructed only now, after the last aggregation round.
     transform = transforms.Compose([transforms.ToTensor()])
     test_set = torchvision.datasets.CIFAR10(
         _abs(args.data_root), train=False, download=True, transform=transform
@@ -529,19 +619,37 @@ def main() -> None:
         num_workers=int(args.num_workers),
         pin_memory=device.type == "cuda",
     )
-    clean = _eval_clean_acc(model, test_loader, device)
-    asr = _eval_asr(model, test_loader, device, args)
-    der = _defense_effectiveness(
-        float(args.pre_repair_acc), float(args.pre_repair_asr), clean, asr
+    triggers = _build_final_triggers(model, device, args)
+    trigger_fn, trigger_note = triggers[str(args.asr_eval_attack)]
+    model.eval()
+    clean = clean_accuracy(model, test_loader, device)["clean_acc"]
+    asr = attack_success_rate(
+        model,
+        test_loader,
+        trigger_fn,
+        target_label=int(args.ba_target_label),
+        device=device,
+    )["asr"]
+
+    reference = reference_for(DATASET, str(args.asr_eval_attack))
+    acc_before = (
+        float(args.pre_repair_clean_acc)
+        if args.pre_repair_clean_acc is not None
+        else reference.clean_acc
     )
+    asr_before = (
+        float(args.pre_repair_asr) if args.pre_repair_asr is not None else reference.asr
+    )
+    der = defense_effectiveness(acc_before, asr_before, clean, asr)
 
     print(f"Repair set S: {session['selected']}")
     print(f"Final plug-in omega_R ({args.fed_rounds} rounds, E={args.fed_local_epochs})")
     print(f"Clean ACC: {clean:.4f}%")
-    print(f"ASR (target={args.ba_target_label}, eval={args.asr_eval_attack}): {asr:.4f}%")
+    print(f"ASR (target={args.ba_target_label}, {trigger_note}): {asr:.4f}%")
+    print(f"ASR denominator: {ASR_DENOMINATOR} (target-class test samples excluded)")
     print(
-        f"DER: {der:.4f} (reference Clean ACC={float(args.pre_repair_acc):.2f}, "
-        f"ASR={float(args.pre_repair_asr):.2f})"
+        f"DER: {der:.4f} (reference Clean ACC={acc_before:.2f}, ASR={asr_before:.2f}; "
+        f"{reference.source})"
     )
 
     _write_csv(

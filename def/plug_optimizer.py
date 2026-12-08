@@ -1,27 +1,3 @@
-"""Local plug-in optimizer factory for CAPP.
-
-Locked protocol (do not change when swapping the optimizer):
-  poisoned model        = poisoned_resnet18.pth
-  Before                = 79.11 / 91.53
-  N                     = 100
-  alpha                 = 0.1
-  trusted clients       = 10
-  client selection      = ilp_greedy_k
-  client set            = fixed for a given seed
-  fed aggregation       = FedAvg   # never fedadam / fedavgm
-  repair rounds         = 60
-  local epochs          = 4
-  plug-in architecture  = unchanged
-  loss                  = unchanged
-  trigger-CE            = unchanged
-  TPGD                  = unchanged
-  rho                   = unchanged
-  backbone              = frozen
-  weight_decay          = 0
-
-Only the constructor of the local plug optimizer changes. A new optimizer is
-created for every (round, client). Adaptive moments are not kept across rounds.
-"""
 from __future__ import annotations
 
 import torch
@@ -30,7 +6,6 @@ PLUG_OPTIMIZERS = ("sgd", "adam")
 
 
 def build_plug_optimizer(model, optimizer_name: str, lr: float):
-    """Build a local optimizer over plug_layer only. Call once per client-round."""
     name = str(optimizer_name or "sgd").strip().lower()
     params = model.plug_layer.parameters()
     lr = float(lr)
@@ -60,7 +35,6 @@ def build_plug_optimizer(model, optimizer_name: str, lr: float):
 
 
 def describe_plug_optimizer(optimizer, model) -> dict:
-    """Diagnostics for the optimizer-robustness smoke checks."""
     n_opt = 0
     wds = []
     lrs = []
