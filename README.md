@@ -4,6 +4,10 @@ Reference implementation and supplementary resources for CAPP, a post-deployment
 
 Equation, table, section, and algorithm numbers refer to the accompanying manuscript.
 
+## Code Availability
+
+This repository currently provides the supplementary configurations, data preparation utilities, and supporting evaluation scripts associated with CAPP. The complete implementation of the proposed CAPP and SNPD methods will be made publicly available upon publication of the paper.
+
 ## Scope of this supplementary archive
 
 This archive is provided to document the method implementation, experiment configurations, attack definitions, and data-preparation procedures relevant to the manuscript and the reviewers' comments. It is supplementary research code, not a turnkey software distribution. Large model checkpoints and original third-party datasets are distributed separately as described below. The presence of a dataset configuration or preparation script does not imply that a complete end-to-end training pipeline for that dataset is included.
